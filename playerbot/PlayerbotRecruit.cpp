@@ -347,8 +347,11 @@ namespace
 
         count = std::min(count, GroupRoom(master));
 
+        // A class asked for by name only has to be able to fill the role
+        // (a ranged shaman, a melee druid); left to choose, pick from the
+        // classes the role is reliably made from.
         std::vector<uint8> classes;
-        for (uint8 c : ClassesFor(role))
+        for (uint8 c : cls ? ClassesThatMayBe(role) : ClassesFor(role))
         {
             if ((!cls || c == cls) && ClassOnTeam(c, master->GetTeam()))
                 classes.push_back(c);
