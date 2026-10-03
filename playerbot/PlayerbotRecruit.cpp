@@ -39,6 +39,9 @@ namespace
     const time_t TEMP_SWEEP_INTERVAL = 30;
     const time_t TEMP_JOIN_GRACE = 120;
     const char* TEMP_EVENT = "recruit temp";
+    // How long offline pool bots get to log in before temporary bots are
+    // made for what is still missing.
+    const time_t OFFLINE_WAIT = 30;
 
     enum class RecruitRole
     {
@@ -80,16 +83,32 @@ namespace
         }
     }
 
-    // The role a bot actually fills: tank and healer from its talents and
-    // stance, dps split into melee and ranged.
-    RecruitRole RoleOf(Player* bot)
+    // The role a player or bot actually fills: tank and healer from its
+    // talents and stance, dps split into melee and ranged. A real player
+    // (like=) has no bot AI to ask, so the melee/ranged split comes from the
+    // class, as PlayerbotAI::IsRanged does for bots without a strategy.
+    RecruitRole RoleOf(Player* player)
     {
-        BotRoles roles = AiFactory::GetPlayerRoles(bot);
+        BotRoles roles = AiFactory::GetPlayerRoles(player);
         if (roles & BOT_ROLE_TANK)
             return RecruitRole::TANK;
         if (roles & BOT_ROLE_HEALER)
             return RecruitRole::HEAL;
-        return bot->GetPlayerbotAI()->IsRanged(bot, false) ? RecruitRole::RANGED : RecruitRole::MELEE;
+
+        if (PlayerbotAI* ai = player->GetPlayerbotAI())
+            return ai->IsRanged(player, false) ? RecruitRole::RANGED : RecruitRole::MELEE;
+
+        switch (player->getClass())
+        {
+            case CLASS_WARRIOR:
+            case CLASS_PALADIN:
+            case CLASS_ROGUE:
+                return RecruitRole::MELEE;
+            case CLASS_DRUID: // cat, bear, dire bear
+                return player->HasAura(768) || player->HasAura(5487) || player->HasAura(9634) ? RecruitRole::MELEE : RecruitRole::RANGED;
+            default:
+                return RecruitRole::RANGED;
+        }
     }
 
     bool RoleMatches(RecruitRole wanted, RecruitRole actual)
@@ -118,6 +137,26 @@ namespace
             case RecruitRole::RANGED: return ranged;
             case RecruitRole::DPS: return dps;
             default: return any;
+        }
+    }
+
+    // Classes whose pool characters may turn out to fill a role once their
+    // talents can be read: wider than ClassesFor, which only lists classes
+    // a role is reliably made from.
+    const std::vector<uint8>& ClassesThatMayBe(RecruitRole role)
+    {
+        static const std::vector<uint8> tank = { CLASS_WARRIOR, CLASS_PALADIN, CLASS_DRUID };
+        static const std::vector<uint8> heal = { CLASS_PRIEST, CLASS_PALADIN, CLASS_SHAMAN, CLASS_DRUID };
+        static const std::vector<uint8> melee = { CLASS_WARRIOR, CLASS_ROGUE, CLASS_PALADIN, CLASS_SHAMAN, CLASS_DRUID };
+        static const std::vector<uint8> ranged = { CLASS_MAGE, CLASS_WARLOCK, CLASS_HUNTER, CLASS_PRIEST, CLASS_SHAMAN, CLASS_DRUID };
+
+        switch (role)
+        {
+            case RecruitRole::TANK: return tank;
+            case RecruitRole::HEAL: return heal;
+            case RecruitRole::MELEE: return melee;
+            case RecruitRole::RANGED: return ranged;
+            default: return ClassesFor(RecruitRole::ANY);
         }
     }
 
@@ -167,27 +206,50 @@ namespace
         return true;
     }
 
-    void RecruitNow(ObjectGuid masterGuid, RecruitRole role, uint8 cls, uint32 count)
+    // Join the master's group and come to the master. Says what happened.
+    bool TakeRecruit(Player* master, Player* bot)
     {
-        Player* master = sObjectAccessor.FindPlayer(masterGuid);
-        if (!master || !master->IsInWorld())
-            return;
+        PlayerbotAI* ai = bot->GetPlayerbotAI();
 
+        // "create group" lets the join action turn a full party into a
+        // raid and accept the invite itself, as for ".bot create group=".
+        if (!ai->DoSpecificAction("join", Event("create group", "", master), true) || bot->GetGroup() != master->GetGroup())
+            return false;
+
+        std::ostringstream out;
+        out << "Recruited " << bot->GetName() << " (level " << bot->GetLevel() << " "
+            << ChatHelper::formatClass(bot->getClass()) << ", " << RoleText(RoleOf(bot)) << ")";
+
+        if (!ai->DoSpecificAction("summon", Event("recruit", "", master), true))
+            out << " - could not summon it to you (needs a GM account or AiPlayerbot.NonGmFreeSummon = 1)";
+
+        Tell(master->GetObjectGuid(), out.str());
+        return true;
+    }
+
+    uint32 GroupRoom(Player* master)
+    {
         Group* group = master->GetGroup();
-        uint32 groupSize = group ? group->GetMembersCount() : 1;
-        if (groupSize >= MAX_RAID_SIZE)
-        {
-            Tell(masterGuid, "Recruit: your raid is full");
-            return;
-        }
-        count = std::min(count, MAX_RAID_SIZE - groupSize);
+        uint32 size = group ? group->GetMembersCount() : 1;
+        return size < MAX_RAID_SIZE ? MAX_RAID_SIZE - size : 0;
+    }
 
+    void LevelWindow(Player* master, uint32& minLevel, uint32& maxLevel)
+    {
         uint32 level = master->GetLevel();
-        uint32 minLevel = level > RECRUIT_LEVEL_RANGE ? level - RECRUIT_LEVEL_RANGE : 1;
-        uint32 maxLevel = level + RECRUIT_LEVEL_RANGE;
+        minLevel = level > RECRUIT_LEVEL_RANGE ? level - RECRUIT_LEVEL_RANGE : 1;
+        maxLevel = level + RECRUIT_LEVEL_RANGE;
+    }
 
-        // Closest level first, then bots already on the master's map; ties
-        // in random order so the same bot isn't always the one picked.
+    // Free online pool bots: closest level first, then bots already on the
+    // master's map; ties in random order so the same bot isn't always the
+    // one picked. Returns how many joined.
+    uint32 RecruitOnline(Player* master, RecruitRole role, uint8 cls, uint32 count)
+    {
+        uint32 level = master->GetLevel();
+        uint32 minLevel, maxLevel;
+        LevelWindow(master, minLevel, maxLevel);
+
         std::vector<std::pair<uint32, Player*>> candidates;
         sRandomPlayerbotMgr.ForEachPlayerbot([&](Player* bot)
         {
@@ -214,33 +276,76 @@ namespace
         {
             if (recruited >= count)
                 break;
+            if (TakeRecruit(master, candidate.second))
+                ++recruited;
+        }
+        return recruited;
+    }
 
-            Player* bot = candidate.second;
-            PlayerbotAI* ai = bot->GetPlayerbotAI();
+    // Offline pool characters that could fill the role, logged in through
+    // the random bot manager. A character's talents can only be read once it
+    // is loaded, so this logs in more than needed and the pending check
+    // keeps the ones that fit; the rest stay online as ordinary pool bots.
+    std::list<uint32> LoginOffline(Player* master, RecruitRole role, uint8 cls, uint32 count)
+    {
+        std::list<uint32> guids;
+        if (sPlayerbotAIConfig.randomBotAccounts.empty())
+            return guids;
 
-            // "create group" lets the join action turn a full party into a
-            // raid and accept the invite itself, as for ".bot create group=".
-            if (!ai->DoSpecificAction("join", Event("create group", "", master), true) || bot->GetGroup() != master->GetGroup())
-                continue;
+        uint32 minLevel, maxLevel;
+        LevelWindow(master, minLevel, maxLevel);
 
-            ++recruited;
-            std::ostringstream out;
-            out << "Recruited " << bot->GetName() << " (level " << bot->GetLevel() << " "
-                << ChatHelper::formatClass(bot->getClass()) << ", " << RoleText(RoleOf(bot)) << ")";
-
-            if (!ai->DoSpecificAction("summon", Event("recruit", "", master), true))
-                out << " - could not summon it to you (needs a GM account or AiPlayerbot.NonGmFreeSummon = 1)";
-
-            Tell(masterGuid, out.str());
+        std::ostringstream classes;
+        for (uint8 c : ClassesThatMayBe(role))
+        {
+            if ((!cls || c == cls) && ClassOnTeam(c, master->GetTeam()))
+                classes << (classes.tellp() ? "," : "") << uint32(c);
         }
 
-        if (recruited >= count)
-            return;
+        std::ostringstream races;
+        for (uint8 race = RACE_HUMAN; race <= RACE_TROLL; ++race)
+        {
+            if (Player::TeamForRace(race) == master->GetTeam())
+                races << (races.tellp() ? "," : "") << uint32(race);
+        }
 
-        // Nobody (else) free: make temporary bots at the master's level.
+        std::ostringstream accounts;
+        for (uint32 account : sPlayerbotAIConfig.randomBotAccounts)
+            accounts << (accounts.tellp() ? "," : "") << account;
+
+        if (!classes.tellp())
+            return guids;
+
+        uint32 wanted = std::min<uint32>(count * 2, 10);
+        auto result = CharacterDatabase.PQuery(
+            "SELECT guid FROM characters WHERE online = 0 AND level BETWEEN %u AND %u"
+            " AND class IN (%s) AND race IN (%s) AND account IN (%s)"
+            " ORDER BY ABS(CAST(level AS SIGNED) - %u), RAND() LIMIT %u",
+            minLevel, maxLevel, classes.str().c_str(), races.str().c_str(), accounts.str().c_str(),
+            master->GetLevel(), wanted);
+        if (!result)
+            return guids;
+
+        do
+        {
+            uint32 guid = result->Fetch()[0].GetUInt32();
+            if (sRandomPlayerbotMgr.AddRandomBot(guid))
+                guids.push_back(guid);
+        } while (result->NextRow());
+
+        return guids;
+    }
+
+    // Temporary bots at the master's level for whatever the pool couldn't
+    // supply.
+    void MakeTemporaryRecruits(Player* master, RecruitRole role, uint8 cls, uint32 count)
+    {
+        ObjectGuid masterGuid = master->GetObjectGuid();
         PlayerbotMgr* holder = master->GetPlayerbotMgr();
         if (!holder)
             return;
+
+        count = std::min(count, GroupRoom(master));
 
         std::vector<uint8> classes;
         for (uint8 c : ClassesFor(role))
@@ -256,7 +361,8 @@ namespace
             return;
         }
 
-        for (uint32 i = recruited; i < count; ++i)
+        uint32 level = master->GetLevel();
+        for (uint32 i = 0; i < count; ++i)
         {
             uint8 tempClass = classes[urand(0, classes.size() - 1)];
 
@@ -280,6 +386,70 @@ namespace
                 << " and is deleted when released or when it leaves your group";
             Tell(masterGuid, out.str());
         }
+    }
+
+    // Offline pool bots being logged in for a recruit, waiting to be checked.
+    struct PendingRecruit
+    {
+        ObjectGuid master;
+        RecruitRole role;
+        uint8 cls;
+        uint32 need;
+        time_t deadline;
+        std::list<uint32> bots;
+    };
+
+    std::vector<PendingRecruit> pendingRecruits;
+
+    void RecruitNow(ObjectGuid masterGuid, RecruitRole role, uint8 cls, uint32 count, std::string like)
+    {
+        Player* master = sObjectAccessor.FindPlayer(masterGuid);
+        if (!master || !master->IsInWorld())
+            return;
+
+        // like=<name>: the class and role of that player.
+        if (!like.empty())
+        {
+            Player* model = sObjectMgr.GetPlayer(like.c_str());
+            if (!model)
+            {
+                Tell(masterGuid, "Recruit: " + like + " is not online");
+                return;
+            }
+            cls = model->getClass();
+            role = RoleOf(model);
+            if (!ClassOnTeam(cls, master->GetTeam()))
+            {
+                Tell(masterGuid, "Recruit: your faction has no " + ChatHelper::formatClass(cls) + "s");
+                return;
+            }
+        }
+
+        uint32 room = GroupRoom(master);
+        if (!room)
+        {
+            Tell(masterGuid, "Recruit: your raid is full");
+            return;
+        }
+        count = std::min(count, room);
+
+        uint32 need = count - RecruitOnline(master, role, cls, count);
+        if (!need)
+            return;
+
+        std::list<uint32> loggingIn = LoginOffline(master, role, cls, need);
+        if (loggingIn.empty())
+        {
+            MakeTemporaryRecruits(master, role, cls, need);
+            return;
+        }
+
+        std::ostringstream out;
+        out << "Recruit: " << need << " more wanted; logging in " << loggingIn.size()
+            << " offline pool bot(s) to check. Anything still missing in " << OFFLINE_WAIT << "s is made as a temporary bot";
+        Tell(masterGuid, out.str());
+
+        pendingRecruits.push_back({ masterGuid, role, cls, need, time(nullptr) + OFFLINE_WAIT, loggingIn });
     }
 
     void ReleaseNow(ObjectGuid masterGuid, std::set<std::string> names, bool all)
@@ -365,6 +535,8 @@ std::list<std::string> PlayerbotHolder::HandleRecruit(Player* master, const std:
     RecruitRole role = RecruitRole::ANY;
     uint8 cls = 0;
     uint32 count = 1;
+    std::string like;
+    bool likeGiven = false;
 
     std::vector<std::string> args = Qualified::getMultiQualifiers(param, " ");
     for (const auto& arg : args)
@@ -382,22 +554,46 @@ std::list<std::string> PlayerbotHolder::HandleRecruit(Player* master, const std:
             count = std::min<uint32>(stoi(value), MAX_RAID_SIZE - 1);
             continue;
         }
+        // like=<name>, or "like" alone for the targeted player.
+        if (key == "like" || arg == "like")
+        {
+            like = value;
+            likeGiven = true;
+            continue;
+        }
 
         messages.push_back("recruit: did not understand '" + arg + "'");
         messages.push_back(GetCommandTexts("recruit"));
         return messages;
     }
 
-    if (role == RecruitRole::ANY && !cls)
+    if (likeGiven)
+    {
+        if (role != RecruitRole::ANY || cls)
+        {
+            messages.push_back("recruit: like= copies a player's class and role, so it can't be combined with role= or class=");
+            return messages;
+        }
+
+        if (like.empty() && master->GetTarget() && master->GetTarget()->IsPlayer())
+            like = master->GetTarget()->GetName();
+
+        if (like.empty() || !normalizePlayerName(like))
+        {
+            messages.push_back("recruit: like needs a player name, or a player targeted");
+            return messages;
+        }
+    }
+    else if (role == RecruitRole::ANY && !cls)
     {
         messages.push_back(GetCommandTexts("recruit"));
         return messages;
     }
 
     ObjectGuid masterGuid = master->GetObjectGuid();
-    sWorld.GetMessager().AddMessage([masterGuid, role, cls, count](World* /*world*/)
+    sWorld.GetMessager().AddMessage([masterGuid, role, cls, count, like](World* /*world*/)
     {
-        RecruitNow(masterGuid, role, cls, count);
+        RecruitNow(masterGuid, role, cls, count, like);
     });
 
     return messages;
@@ -517,5 +713,57 @@ void PlayerbotHolder::SweepTemporaryRecruits()
     {
         if (DeleteTemporaryRecruit(guid))
             sLog.outString("Playerbots: deleted temporary recruit #%u", guid.GetCounter());
+    }
+}
+
+void PlayerbotHolder::ProcessPendingRecruits()
+{
+    if (pendingRecruits.empty())
+        return;
+
+    time_t now = time(nullptr);
+    for (auto request = pendingRecruits.begin(); request != pendingRecruits.end();)
+    {
+        // Master gone: the logged-in bots simply stay as pool bots.
+        Player* master = sObjectMgr.GetPlayer(request->master, false);
+        if (!master)
+        {
+            request = pendingRecruits.erase(request);
+            continue;
+        }
+
+        // Wait out the master's loading screens.
+        if (!master->IsInWorld() || master->IsBeingTeleported())
+        {
+            ++request;
+            continue;
+        }
+
+        request->need = std::min(request->need, GroupRoom(master));
+
+        for (auto guid = request->bots.begin(); guid != request->bots.end() && request->need;)
+        {
+            Player* bot = sObjectMgr.GetPlayer(ObjectGuid(HIGHGUID_PLAYER, *guid));
+            if (!bot || !bot->GetPlayerbotAI())
+            {
+                ++guid; // still logging in
+                continue;
+            }
+
+            guid = request->bots.erase(guid);
+            if (IsFree(bot) && RoleMatches(request->role, RoleOf(bot)) && TakeRecruit(master, bot))
+                --request->need;
+        }
+
+        if (request->need && !request->bots.empty() && now < request->deadline)
+        {
+            ++request;
+            continue;
+        }
+
+        if (request->need)
+            MakeTemporaryRecruits(master, request->role, request->cls, request->need);
+
+        request = pendingRecruits.erase(request);
     }
 }

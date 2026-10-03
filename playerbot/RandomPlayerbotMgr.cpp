@@ -666,7 +666,10 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
 
     // Before the autologin check: temporary recruits exist without it.
     if (sPlayerbotAIConfig.enabled)
+    {
+        PlayerbotHolder::ProcessPendingRecruits();
         PlayerbotHolder::SweepTemporaryRecruits();
+    }
 
     if (!sPlayerbotAIConfig.randomBotAutologin || !sPlayerbotAIConfig.enabled)
         return;

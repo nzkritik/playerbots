@@ -66,6 +66,8 @@ public:
     static bool DeleteTemporaryRecruit(ObjectGuid guid);
     // Deletes temporary recruits whose master has gone or who left the group.
     static void SweepTemporaryRecruits();
+    // Takes or turns away offline pool bots logged in for a recruit.
+    static void ProcessPendingRecruits();
 protected:
     virtual void OnBotLoginInternal(Player * const bot) = 0;
     virtual void OnBotDeleted(uint32 botGuid, uint32 accountId);
