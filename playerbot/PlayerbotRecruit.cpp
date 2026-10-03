@@ -1,7 +1,8 @@
 // .bot recruit / .bot release
 //
 // Recruit pulls free random bots of a role into the master's group and
-// summons them; release sends them back to the random bot pool. Roles are
+// summons them; release logs them out at once, back into the random bot
+// pool's normal rotation. Roles are
 // read from the bot's talents and stance (AiFactory::GetPlayerRoles), so a
 // recruit is whatever the pool already holds: nothing about the bot changes.
 //
@@ -509,18 +510,43 @@ namespace
             if (PlayerbotHolder::DeleteTemporaryRecruit(temp.first))
                 Tell(masterGuid, "Released " + temp.second + " (temporary bot, deleted)");
             else
+            {
+                // Mid-teleport: out of the group now, so the sweep, which
+                // deletes temporary recruits that are not with their master,
+                // gets it. The group is looked up again: deleting the bots
+                // before this one may have disbanded it.
+                if (Group* current = master->GetGroup())
+                    Player::RemoveFromGroup(current, temp.first);
                 Tell(masterGuid, "Release: " + temp.second + " is busy; it will be deleted shortly");
+            }
         }
 
-        // "leave" from the master drops the bot's master and resets its
-        // strategies, so it carries on as a random bot where it stands.
+        // Pool bots leave and log out at once. "leave" from the master drops
+        // the bot's master and resets its strategies. Clearing its "add"
+        // time is how the random bot manager marks a bot as due to log out,
+        // so it doesn't log it straight back in (with RandomBotTimedLogout,
+        // the default); the pool tops itself up with other bots as usual.
         for (Player* bot : bots)
         {
             std::string name = bot->GetName();
-            if (bot->GetPlayerbotAI()->DoSpecificAction("leave", Event("release", "", master), true) && !bot->GetGroup())
-                Tell(masterGuid, "Released " + name);
-            else
-                Tell(masterGuid, "Release: " + name + " did not leave the group");
+            uint32 lowguid = bot->GetGUIDLow();
+
+            bot->GetPlayerbotAI()->DoSpecificAction("leave", Event("release", "", master), true);
+            if (bot->GetGroup())
+                Player::RemoveFromGroup(bot->GetGroup(), bot->GetObjectGuid());
+
+            sRandomPlayerbotMgr.SetValue(lowguid, "add", 0);
+
+            // A bot mid-teleport can't be logged out cleanly; the random bot
+            // manager logs it out on its next pass instead.
+            if (bot->IsBeingTeleported())
+            {
+                Tell(masterGuid, "Released " + name + " (logging out shortly)");
+                continue;
+            }
+
+            sRandomPlayerbotMgr.LogoutPlayerBot(lowguid);
+            Tell(masterGuid, "Released " + name + " (logged out)");
         }
     }
 }

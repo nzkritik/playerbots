@@ -2788,7 +2788,7 @@ std::unordered_map<std::string, std::string> PlayerbotHolder::GetCommandTexts()
         {"self", "Enable self-bot mode for a player.\nUsage: .(rnd)bot self <playername>"},
         {"group", "Create 4 bots with complementary classes at master's level.\nUsage: .(rnd)bot group"},
         {"recruit", "Bring free random bots of a role into your group and summon them; if none is free, make a temporary bot at your level (deleted on release).\nUsage: .bot recruit role=tank|heal|dps|melee|ranged [class=<class>] [count=<n>]\n       .bot recruit like=<player> | like (copies a player's class and role) [count=<n>]"},
-        {"release", "Send random bots in your group back to the random bot pool.\nUsage: .bot release <botname>[,<botname>...] | all"},
+        {"release", "Remove recruits from your group at once: random bots log out, temporary bots are deleted.\nUsage: .bot release <botname>[,<botname>...] | all"},
         {"create", "Create a new bot character.\nUsage: .(rnd)bot create level=<n> class=<class> race=<race>"},
         {"spoof", "Spoof as another bot for command routing.\nUsage: .(rnd)bot spoof <botname>"},
         {"runtest", "Run bot tests.\nUsage: .rndbot runtest <testnamepart> [count]"},
