@@ -61,6 +61,11 @@ public:
     // role, and send it back to the pool.
     std::list<std::string> HandleRecruit(Player* master, const std::string param, AccountTypes security);
     std::list<std::string> HandleRelease(Player* master, const std::string param, AccountTypes security);
+    // A temporary recruit made through this holder's ".bot create" path.
+    std::list<std::string> CreateTemporaryRecruit(Player* master, const std::string& params, ObjectGuid& guid);
+    static bool DeleteTemporaryRecruit(ObjectGuid guid);
+    // Deletes temporary recruits whose master has gone or who left the group.
+    static void SweepTemporaryRecruits();
 protected:
     virtual void OnBotLoginInternal(Player * const bot) = 0;
     virtual void OnBotDeleted(uint32 botGuid, uint32 accountId);

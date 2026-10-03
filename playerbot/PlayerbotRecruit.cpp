@@ -5,6 +5,14 @@
 // read from the bot's talents and stance (AiFactory::GetPlayerRoles), so a
 // recruit is whatever the pool already holds: nothing about the bot changes.
 //
+// When no pool bot fits, recruit makes a temporary bot instead: a new
+// character at the master's level, specced for the role and in its best gear
+// for that level, made through the ".bot create" path (so on the master's
+// hidden BOTALT account) and marked "recruit temp" with the master's guid.
+// Temporary recruits are deleted on release, and by a sweep once their master
+// is offline or they are out of the master's group - which also clears any
+// left behind by a crash or restart.
+//
 // Both commands touch bots that live on other maps, so the work runs on the
 // world thread through the World messager, the same way
 // PlayerbotAI::RunOnOwningThread defers cross-map work. Results are told to
@@ -26,6 +34,11 @@ namespace
 {
     // How far a recruit's level may be from the master's.
     const uint32 RECRUIT_LEVEL_RANGE = 2;
+    // How often the sweep looks for temporary recruits to delete, and how
+    // long a new one has to log in and join before it is judged.
+    const time_t TEMP_SWEEP_INTERVAL = 30;
+    const time_t TEMP_JOIN_GRACE = 120;
+    const char* TEMP_EVENT = "recruit temp";
 
     enum class RecruitRole
     {
@@ -86,6 +99,49 @@ namespace
         return wanted == RecruitRole::DPS && (actual == RecruitRole::MELEE || actual == RecruitRole::RANGED);
     }
 
+    // Classes a temporary recruit of each role is made from. Druids are left
+    // out of the dps lists: their melee/ranged split depends on form.
+    const std::vector<uint8>& ClassesFor(RecruitRole role)
+    {
+        static const std::vector<uint8> tank = { CLASS_WARRIOR, CLASS_PALADIN, CLASS_DRUID };
+        static const std::vector<uint8> heal = { CLASS_PRIEST, CLASS_PALADIN, CLASS_SHAMAN, CLASS_DRUID };
+        static const std::vector<uint8> melee = { CLASS_WARRIOR, CLASS_ROGUE, CLASS_PALADIN, CLASS_SHAMAN };
+        static const std::vector<uint8> ranged = { CLASS_MAGE, CLASS_WARLOCK, CLASS_HUNTER };
+        static const std::vector<uint8> dps = { CLASS_WARRIOR, CLASS_ROGUE, CLASS_PALADIN, CLASS_SHAMAN, CLASS_MAGE, CLASS_WARLOCK, CLASS_HUNTER };
+        static const std::vector<uint8> any = { CLASS_WARRIOR, CLASS_PALADIN, CLASS_HUNTER, CLASS_ROGUE, CLASS_PRIEST, CLASS_SHAMAN, CLASS_MAGE, CLASS_WARLOCK, CLASS_DRUID };
+
+        switch (role)
+        {
+            case RecruitRole::TANK: return tank;
+            case RecruitRole::HEAL: return heal;
+            case RecruitRole::MELEE: return melee;
+            case RecruitRole::RANGED: return ranged;
+            case RecruitRole::DPS: return dps;
+            default: return any;
+        }
+    }
+
+    // In 1.12 paladins are Alliance-only and shamans Horde-only.
+    bool ClassOnTeam(uint8 cls, Team team)
+    {
+        if (cls == CLASS_PALADIN)
+            return team == ALLIANCE;
+        if (cls == CLASS_SHAMAN)
+            return team == HORDE;
+        return true;
+    }
+
+    // The ".bot create" role= value for a recruit role.
+    std::string CreateRoleText(RecruitRole role)
+    {
+        switch (role)
+        {
+            case RecruitRole::TANK: return "tank";
+            case RecruitRole::HEAL: return "healer";
+            default: return "dps";
+        }
+    }
+
     void Tell(ObjectGuid masterGuid, const std::string& text)
     {
         if (Player* master = sObjectAccessor.FindPlayer(masterGuid))
@@ -106,7 +162,7 @@ namespace
             return false;
         if (bot->InBattleGround() || bot->InBattleGroundQueue() || bot->IsTaxiFlying())
             return false;
-        if (sRandomPlayerbotMgr.GetValue(bot, "temporary"))
+        if (sRandomPlayerbotMgr.GetValue(bot, "temporary") || sRandomPlayerbotMgr.GetValue(bot, TEMP_EVENT))
             return false;
         return true;
     }
@@ -178,14 +234,50 @@ namespace
             Tell(masterGuid, out.str());
         }
 
-        if (recruited < count)
+        if (recruited >= count)
+            return;
+
+        // Nobody (else) free: make temporary bots at the master's level.
+        PlayerbotMgr* holder = master->GetPlayerbotMgr();
+        if (!holder)
+            return;
+
+        std::vector<uint8> classes;
+        for (uint8 c : ClassesFor(role))
         {
+            if ((!cls || c == cls) && ClassOnTeam(c, master->GetTeam()))
+                classes.push_back(c);
+        }
+
+        if (classes.empty())
+        {
+            Tell(masterGuid, "Recruit: no " + (cls ? ChatHelper::formatClass(cls) + " " : std::string()) + RoleText(role)
+                + " is free, and none can be made: that class can't take that role on your faction");
+            return;
+        }
+
+        for (uint32 i = recruited; i < count; ++i)
+        {
+            uint8 tempClass = classes[urand(0, classes.size() - 1)];
+
+            std::ostringstream params;
+            params << "level=" << level << " class=" << ChatHelper::formatClass(tempClass)
+                   << " role=" << CreateRoleText(role) << " gear=best temporary=1 group=" << master->GetName();
+
+            ObjectGuid guid;
+            std::list<std::string> result = holder->CreateTemporaryRecruit(master, params.str(), guid);
+            if (!guid)
+            {
+                Tell(masterGuid, "Recruit: could not make a temporary bot: " + (result.empty() ? std::string("unknown error") : result.front()));
+                return;
+            }
+
+            std::string name;
+            sObjectMgr.GetPlayerNameByGUID(guid, name);
             std::ostringstream out;
-            out << "Recruit: ";
-            if (recruited)
-                out << "only " << recruited << " of " << count << " found. ";
-            out << "No more free " << (cls ? ChatHelper::formatClass(cls) + " " : "") << RoleText(role)
-                << " of your faction at level " << minLevel << "-" << maxLevel << " is online right now";
+            out << "No free " << RoleText(role) << " in the pool: made temporary " << name << " (level " << level << " "
+                << ChatHelper::formatClass(tempClass) << ", " << RoleText(role) << "). It joins you in a few seconds"
+                << " and is deleted when released or when it leaves your group";
             Tell(masterGuid, out.str());
         }
     }
@@ -205,6 +297,7 @@ namespace
 
         // Collect first: leaving changes the member list being walked.
         std::vector<Player*> bots;
+        std::vector<std::pair<ObjectGuid, std::string>> temps;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->getSource();
@@ -214,6 +307,12 @@ namespace
                 continue;
 
             names.erase(member->GetName());
+
+            if (sRandomPlayerbotMgr.GetValue(member, TEMP_EVENT))
+            {
+                temps.push_back(std::make_pair(member->GetObjectGuid(), std::string(member->GetName())));
+                continue;
+            }
 
             // Only pool bots go back to the pool. The player's own alts and
             // bots from ".bot create" have no pool to return to.
@@ -229,8 +328,16 @@ namespace
         for (const std::string& name : names)
             Tell(masterGuid, "Release: no bot called " + name + " in your group");
 
-        if (bots.empty() && all)
+        if (bots.empty() && temps.empty() && all)
             Tell(masterGuid, "Release: no random bots in your group");
+
+        for (auto& temp : temps)
+        {
+            if (PlayerbotHolder::DeleteTemporaryRecruit(temp.first))
+                Tell(masterGuid, "Released " + temp.second + " (temporary bot, deleted)");
+            else
+                Tell(masterGuid, "Release: " + temp.second + " is busy; it will be deleted shortly");
+        }
 
         // "leave" from the master drops the bot's master and resets its
         // strategies, so it carries on as a random bot where it stands.
@@ -337,4 +444,78 @@ std::list<std::string> PlayerbotHolder::HandleRelease(Player* master, const std:
     });
 
     return messages;
+}
+
+std::list<std::string> PlayerbotHolder::CreateTemporaryRecruit(Player* master, const std::string& params, ObjectGuid& guid)
+{
+    std::list<std::string> messages;
+    guid = ObjectGuid();
+
+    CreateBot(master, params, messages, guid);
+
+    if (guid)
+        sRandomPlayerbotMgr.SetValue(guid.GetCounter(), TEMP_EVENT, master->GetGUIDLow());
+
+    return messages;
+}
+
+bool PlayerbotHolder::DeleteTemporaryRecruit(ObjectGuid guid)
+{
+    // A bot that is mid-teleport or still logging in can't be logged out
+    // cleanly; the next sweep gets it.
+    Player* bot = sObjectMgr.GetPlayer(guid, false);
+    if (bot && (!bot->IsInWorld() || bot->IsBeingTeleported() || !bot->GetPlayerbotAI() || !bot->GetPlayerbotAI()->GetHolder()))
+        return false;
+
+    // DeleteBot logs the bot out through the holder that owns it.
+    PlayerbotHolder* holder = bot ? bot->GetPlayerbotAI()->GetHolder() : &sRandomPlayerbotMgr;
+    holder->DeleteBot(guid, true);
+
+    uint32 lowguid = guid.GetCounter();
+    auto it = std::remove_if(sPlayerbotAIConfig.freeAltBots.begin(), sPlayerbotAIConfig.freeAltBots.end(),
+        [lowguid](std::pair<uint32, uint32> i) { return i.second == lowguid; });
+    sPlayerbotAIConfig.freeAltBots.erase(it, sPlayerbotAIConfig.freeAltBots.end());
+
+    sRandomPlayerbotMgr.SetValue(lowguid, TEMP_EVENT, 0);
+    sRandomPlayerbotMgr.SetValue(lowguid, "temporary", 0);
+    CharacterDatabase.PExecute("DELETE FROM ai_playerbot_random_bots WHERE bot = '%u'", lowguid);
+
+    return true;
+}
+
+void PlayerbotHolder::SweepTemporaryRecruits()
+{
+    static time_t nextSweep = 0;
+    time_t now = time(nullptr);
+    if (now < nextSweep)
+        return;
+    nextSweep = now + TEMP_SWEEP_INTERVAL;
+
+    auto result = CharacterDatabase.PQuery("SELECT bot, `value`, `time` FROM ai_playerbot_random_bots WHERE owner = 0 AND event = '%s'", TEMP_EVENT);
+    if (!result)
+        return;
+
+    std::vector<ObjectGuid> expired;
+    do
+    {
+        Field* fields = result->Fetch();
+        ObjectGuid botGuid = ObjectGuid(HIGHGUID_PLAYER, fields[0].GetUInt32());
+        ObjectGuid masterGuid = ObjectGuid(HIGHGUID_PLAYER, fields[1].GetUInt32());
+        time_t created = fields[2].GetUInt32();
+
+        // Not found in world is fine while zoning: these look up loading
+        // players too.
+        Player* master = sObjectMgr.GetPlayer(masterGuid, false);
+        Player* bot = sObjectMgr.GetPlayer(botGuid, false);
+
+        bool withMaster = bot && bot->GetGroup() && bot->GetGroup()->IsMember(masterGuid);
+        if (!master || (!withMaster && now - created > TEMP_JOIN_GRACE))
+            expired.push_back(botGuid);
+    } while (result->NextRow());
+
+    for (ObjectGuid guid : expired)
+    {
+        if (DeleteTemporaryRecruit(guid))
+            sLog.outString("Playerbots: deleted temporary recruit #%u", guid.GetCounter());
+    }
 }

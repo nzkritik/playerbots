@@ -664,6 +664,10 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 elapsed, bool minimal)
     sMemoryMonitor.LogCount(sConfig.GetStringDefault("LogsDir") + "/" + "memory.csv");
 #endif
 
+    // Before the autologin check: temporary recruits exist without it.
+    if (sPlayerbotAIConfig.enabled)
+        PlayerbotHolder::SweepTemporaryRecruits();
+
     if (!sPlayerbotAIConfig.randomBotAutologin || !sPlayerbotAIConfig.enabled)
         return;
 
