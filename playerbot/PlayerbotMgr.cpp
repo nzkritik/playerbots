@@ -2474,9 +2474,54 @@ uint32 PlayerbotHolder::GetOrCreateAccount(Player* master, std::string& error)
         error = "GetOrCreateAccount requires master or override in derived class";
         return 0;
     }
-    
+
+    // Created bots go on hidden accounts named after the master's account,
+    // BOTALT<id>, then BOTALT<id>X2, X3... as each fills up, so they never
+    // take the player's own character slots. The name must not start with
+    // the random bot prefix, or the random bot manager would adopt them.
+    uint32 maxCharsPerAccount = 9;
+#ifdef MANGOSBOT_TWO
+    maxCharsPerAccount = 10;
+#endif
+
+    static const char passwordChars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     uint32 masterAccountId = master->GetSession()->GetAccountId();
-    return masterAccountId;
+
+    for (uint32 n = 1; n <= 99; ++n)
+    {
+        std::ostringstream nameStr;
+        nameStr << "BOTALT" << masterAccountId;
+        if (n > 1)
+            nameStr << "X" << n;
+        std::string accountName = nameStr.str();
+
+        uint32 accountId = sAccountMgr.GetId(accountName);
+        if (!accountId)
+        {
+            std::string password;
+            for (int i = 0; i < 16; i++)
+                password += passwordChars[urand(0, sizeof(passwordChars) - 2)];
+
+            LoginDatabase.BeginTransaction();
+#ifndef MANGOSBOT_ZERO
+            AccountOpResult result = sAccountMgr.CreateAccount(accountName, password, MAX_EXPANSION);
+#else
+            AccountOpResult result = sAccountMgr.CreateAccount(accountName, password);
+#endif
+            LoginDatabase.CommitTransactionDirect();
+
+            accountId = result == AOR_OK ? sAccountMgr.GetId(accountName) : 0;
+            if (!accountId)
+                error = "Failed to create bot account " + accountName;
+            return accountId;
+        }
+
+        if (sAccountMgr.GetCharactersCount(accountId) < maxCharsPerAccount)
+            return accountId;
+    }
+
+    error = "All bot accounts are full";
+    return 0;
 }
 
 void PlayerbotHolder::OnBotDeleted(uint32 botGuid, uint32 accountId)
