@@ -592,7 +592,13 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         // remove threat for now
         //engine->removeStrategy("threat");
 
-        combatEngine->ChangeStrategy(sPlayerbotAIConfig.randomBotCombatStrategies);
+        // A free bot following a real player in a group fights like the
+        // player's own alts: the random bot setup removes "threat", which
+        // has dps pull aggro off the group's tank.
+        if (!facade->IsRealPlayer() && facade->HasRealPlayerMaster() && player->GetGroup())
+            combatEngine->ChangeStrategy(sPlayerbotAIConfig.combatStrategies);
+        else
+            combatEngine->ChangeStrategy(sPlayerbotAIConfig.randomBotCombatStrategies);
     }
     else
     {
@@ -990,7 +996,19 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         {
             if (master)
             {
-                if (master->GetPlayerbotAI() || sRandomPlayerbotMgr.IsFreeBot(player))
+                if (!master->GetPlayerbotAI() && sRandomPlayerbotMgr.IsFreeBot(player))
+                {
+                    // A random or temporary bot grouped with a real player is
+                    // that player's follower: like the player's own alts it
+                    // follows and waits for orders, instead of grinding,
+                    // travelling to quests, shopping (rpg), fishing, gathering,
+                    // starting duels or queueing on its own. It still takes
+                    // part in the master's quests (accepts shares, hands in
+                    // with the master) and fights what the group fights.
+                    nonCombatEngine->ChangeStrategy("-wander,-gather,-start duel,-lfg,-bg,+follow");
+                    nonCombatEngine->ChangeStrategy(sPlayerbotAIConfig.nonCombatStrategies);
+                }
+                else if (master->GetPlayerbotAI() || sRandomPlayerbotMgr.IsFreeBot(player))
                 {
                     nonCombatEngine->addStrategy("collision");
                     nonCombatEngine->addStrategy("grind");
