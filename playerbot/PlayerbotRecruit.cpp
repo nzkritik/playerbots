@@ -1,3 +1,10 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 nzkritik
+//
+// Written for this fork of CMaNGOS PlayerBots; this file alone is MIT. Built
+// into PlayerBots and the CMaNGOS core, the combined program is distributed
+// under the GPL (MIT is GPL-compatible).
+//
 // .bot recruit / .bot release
 //
 // Recruit pulls free random bots of a role into the master's group and
