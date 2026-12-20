@@ -1,3 +1,45 @@
+# Local Classic WoW fork of CMaNGOS PlayerBots
+
+This is CMaNGOS PlayerBots with the commits of the
+[Local Classic WoW](https://github.com/nzkritik/local-classic-wow-server)
+realm on branch `custom`, among them the `.bot recruit` / `.bot release`
+system and other changes the realm needs. Build it from the realm repository,
+which pins this branch as a submodule together with the matching core and
+world-database commits; the upstream text follows below.
+
+- **Licence:** upstream PlayerBots declares no licence, so its files, and
+  this fork's changes to them, are offered on the same terms as upstream.
+  Files written from scratch for this fork, such as
+  `playerbot/PlayerbotRecruit.cpp`, carry an MIT header and are MIT.
+  Compiled into the GPL CMaNGOS core, the whole program is distributed under
+  the core's GPL-2.0-or-later.
+- **Not affiliated** with the CMaNGOS or PlayerBots projects; report problems
+  with this fork to the realm repository, not upstream.
+- Provided as is, with no warranty. No Blizzard data is included.
+
+### Designed to work together
+
+These repositories are built and tested as one set:
+
+| Repository | Role |
+| --- | --- |
+| [local-classic-wow-server](https://github.com/nzkritik/local-classic-wow-server) | The realm: SQL, config, tools, packaging; pins the next three as submodules |
+| [mangos-classic](https://github.com/nzkritik/mangos-classic) (branch `custom`) | CMaNGOS Classic core with this realm's commits |
+| [playerbots](https://github.com/nzkritik/playerbots) (branch `custom`) | CMaNGOS PlayerBots with this realm's commits |
+| [cmangos/classic-db](https://github.com/cmangos/classic-db) | Stock world database, at the pinned commit |
+| [wowadmin](https://github.com/nzkritik/wowadmin) | Server control panel; account export/import |
+| [wowsite](https://github.com/nzkritik/wowsite) | Realm website: sign-up and account page |
+| [wowlauncher](https://github.com/nzkritik/wowlauncher) | Client launcher |
+
+The tested combination is the realm repository at a release tag, with the
+core, PlayerBots and world-database commits that tag pins, and the latest
+commit of wowadmin, wowsite and wowlauncher. Other combinations (upstream
+CMaNGOS or PlayerBots, another branch, a different world-database revision,
+older tools) may not compile, may fail the database updates, or may behave
+differently. Mix them at your own risk.
+
+---
+
 # Playerbots
 Bot AI Core from ike3 for cmangos classic, tbc and wotlk
 
