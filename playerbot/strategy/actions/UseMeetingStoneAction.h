@@ -14,6 +14,8 @@ namespace ai
 
     protected:
         bool Teleport(Player* requester, Player *summoner, Player *player);
+        // Why player cannot enter summoner's map (dungeon entry rules), or "" if it can.
+        std::string EntryBlockReason(Player *summoner, Player *player);
         bool SummonUsingGos(Player* requester, Player *summoner, Player *player);
         bool SummonUsingNpcs(Player* requester, Player *summoner, Player *player);
     };

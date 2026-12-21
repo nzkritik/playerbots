@@ -168,8 +168,63 @@ bool SummonAction::SummonUsingNpcs(Player* requester, Player *summoner, Player *
     return false;
 }
 
+std::string SummonAction::EntryBlockReason(Player *summoner, Player *player)
+{
+    uint32 mapId = summoner->GetMapId();
+    if (player->GetMapId() == mapId)
+        return "";
+
+    // Only maps entered through an area trigger (dungeons, raids) have entry rules.
+    AreaTrigger const* at = sObjectMgr.GetMapEntranceTrigger(mapId);
+    if (!at)
+        return "";
+
+    // The same check Player::TeleportTo makes. Without it a refused summon is silent.
+    uint32 misc = 0;
+    AreaLockStatus status = player->GetAreaTriggerLockStatus(at, misc);
+    if (status == AREA_LOCKSTATUS_OK)
+        return "";
+
+    MapEntry const* entry = sMapStore.LookupEntry(mapId);
+    std::ostringstream out;
+    out << "Can't enter " << (entry ? entry->name[0] : "that instance") << ": ";
+    switch (status)
+    {
+        case AREA_LOCKSTATUS_TOO_LOW_LEVEL: out << "needs level " << misc; break;
+        case AREA_LOCKSTATUS_RAID_LOCKED: out << "needs a raid group"; break;
+        case AREA_LOCKSTATUS_QUEST_NOT_COMPLETED: out << "needs the attunement quest"; break;
+        case AREA_LOCKSTATUS_MISSING_ITEM: out << "needs the key item " << misc; break;
+        case AREA_LOCKSTATUS_ZONE_IN_COMBAT: out << "a boss fight is in progress"; break;
+        case AREA_LOCKSTATUS_INSTANCE_IS_FULL:
+        {
+            out << "it is full";
+            Map* map = summoner->GetMap();
+            if (map && map->IsDungeon())
+                out << " (" << ((DungeonMap*)map)->GetPlayersCountExceptGMs() << "/" << ((DungeonMap*)map)->GetMaxPlayers() << ")";
+            break;
+        }
+        case AREA_LOCKSTATUS_HAS_BIND:
+        case AREA_LOCKSTATUS_NOT_ALLOWED: out << "saved to a different copy of it"; break;
+        case AREA_LOCKSTATUS_TOO_MANY_INSTANCE: out << "too many instances entered this hour"; break;
+        case AREA_LOCKSTATUS_PVP_RANK: out << "needs a higher PvP rank"; break;
+        default: out << "not allowed"; break;
+    }
+    return out.str();
+}
+
 bool SummonAction::Teleport(Player* requester, Player *summoner, Player *player)
 {
+    if (summoner != player)
+    {
+        std::string reason = EntryBlockReason(summoner, player);
+        if (!reason.empty())
+        {
+            // noRepeat off: every summon attempt gets its answer.
+            ai->TellPlayerNoFacing(requester, reason, PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+            return false;
+        }
+    }
+
     if (!summoner->IsBeingTeleported() && !player->IsBeingTeleported() && summoner != player)
     {
         float followAngle = GetFollowAngle();
@@ -276,6 +331,16 @@ bool AcceptSummonAction::Execute(Event& event)
     p.rpos(0);
     ObjectGuid summonerGuid;
     p >> summonerGuid;
+
+    // The core drops the answer of a dead or fighting player without a word, and the
+    // request is not offered again, so say why the summon did not happen.
+    if (!bot->IsAlive() || bot->IsInCombat())
+    {
+        if (Player* master = GetMaster())
+            ai->TellPlayerNoFacing(master, bot->IsAlive() ? "In combat, can't take the summon" : "Dead, can't take the summon",
+                PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, true, false);
+        return false;
+    }
 
     WorldPacket response(CMSG_SUMMON_RESPONSE);
     response << summonerGuid;
